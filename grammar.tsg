@@ -1,0 +1,931 @@
+// SSH config grammar for tree-sitter (native DSL).
+// Translated from grammar.js.
+
+// JS: keyword(word, name) = field(name, alias(regex(word, 'i'), word)).
+// Two field-name flavors hard-coded as separate macros.
+macro kw(word: str_t) rule_t { field(keyword, alias(regexp(word, "i"), word)) }
+macro kw_criteria(word: str_t) rule_t { field(criteria, alias(regexp(word, "i"), word)) }
+
+// JS: argument(arg) = field('argument', arg).
+macro arg(r: rule_t) rule_t { field(argument, r) }
+
+// JS: list(sep, rule) = prec.right(seq(rule, repeat(seq(sep, rule)))).
+macro list_of(sep: rule_t, r: rule_t) rule_t {
+    prec_right(0, seq(r, repeat(seq(sep, r))))
+}
+
+// JS: pattern(content, ...extra) = repeat1(choice('*', '?', content, ...extra)).
+// One/two/three-arg variants.
+macro pattern_of(content: rule_t) rule_t {
+    repeat1(choice("*", "?", content))
+}
+macro pattern_of2(content: rule_t, extra: rule_t) rule_t {
+    repeat1(choice("*", "?", content, extra))
+}
+macro pattern_of3(content: rule_t, e1: rule_t, e2: rule_t) rule_t {
+    repeat1(choice("*", "?", content, e1, e2))
+}
+
+// JS: token_(content, token, ...extra) = repeat1(choice(content, token, ...extra)).
+macro token_of(content: rule_t, tok: rule_t) rule_t {
+    repeat1(choice(content, tok))
+}
+macro token_of3(content: rule_t, tok: rule_t, extra: rule_t) rule_t {
+    repeat1(choice(content, tok, extra))
+}
+
+// JS: algorithms('+-', opt) and algorithms('+-^', opt).
+macro algorithms_pm(opt: rule_t) rule_t {
+    arg(seq(optional(choice("+", "-")), list_of(",", opt)))
+}
+macro algorithms_pmc(opt: rule_t) rule_t {
+    arg(seq(optional(choice("+", "-", "^")), list_of(",", opt)))
+}
+
+// JS: override(content, rule) =
+//   seq(file, ':', function, ':', line) all wrapped in pattern(content).
+macro override_pattern(content: rule_t, n: rule_t) rule_t {
+    seq(
+        field(file, pattern_of(content)),
+        ":",
+        field(function, pattern_of(content)),
+        ":",
+        field(line, choice("*", n)),
+    )
+}
+
+// Boilerplate keyword=value shapes.
+macro kw_bool(word: str_t) rule_t { seq(kw(word), _sep, arg(_boolean)) }
+macro kw_num(word: str_t) rule_t  { seq(kw(word), _sep, arg(number)) }
+macro kw_str(word: str_t) rule_t  { seq(kw(word), _sep, arg(_string)) }
+macro kw_pat(word: str_t) rule_t  { seq(kw(word), _sep, arg(_pattern)) }
+macro kw_list_pat(word: str_t) rule_t {
+    seq(kw(word), _sep, list_of(_space, arg(_pattern)))
+}
+macro kw_list_str(word: str_t) rule_t {
+    seq(kw(word), _sep, list_of(_space, arg(_string)))
+}
+
+grammar {
+    language: "ssh_config",
+    extras: [],
+    conflicts: [
+        [_file_string, _string],
+        [_file_string, _plain_string],
+    ],
+    inline: [
+        _add_keys_to_agent_arg,
+        _control_master_arg,
+        _control_persist_arg,
+        _forward_agent_arg,
+        _identity_agent_arg,
+        _ipqos_arg,
+        _proxy_command_arg,
+        _request_tty_arg,
+        _security_key_provider_arg,
+        _strict_host_key_checking_arg,
+        _tunnel_arg,
+        _tunnel_device_arg,
+    ],
+}
+
+rule config {
+    repeat(choice(
+        seq(optional(_space), optional(comment), _eol),
+        seq(optional(_space), host_declaration),
+        seq(optional(_space), match_declaration),
+        seq(optional(_space), parameter, optional(_space), _eol),
+    ))
+}
+
+rule host_declaration {
+    prec_right(0, seq(
+        kw("Host"),
+        _sep,
+        list_of(_space, arg(seq(optional("!"), _pattern))),
+        optional(_space),
+        _eol,
+        _declarations,
+    ))
+}
+
+rule match_declaration {
+    prec_right(0, seq(
+        kw("Match"),
+        _sep,
+        choice(_all, list_of(_space, condition)),
+        optional(_space),
+        _eol,
+        optional(_declarations),
+    ))
+}
+
+rule condition {
+    seq(
+        optional("!"),
+        choice(
+            _match_canonical, _match_final, _match_exec,
+            _match_localnetwork, _match_host, _match_originalhost,
+            _match_tagged, _match_user, _match_localuser,
+        ),
+    )
+}
+
+rule _all { alias(regexp(r"[aA][lL][lL]"), "all") }
+
+rule _match_canonical {
+    prec_right(0, seq(kw_criteria("canonical"), optional(seq(_sep, _all))))
+}
+
+rule _match_final {
+    prec_right(0, seq(kw_criteria("final"), optional(seq(_sep, _all))))
+}
+
+rule _match_exec {
+    seq(
+        kw_criteria("exec"),
+        _sep,
+        arg(choice(
+            alias(token_of(regexp(r"\S"), _file_token), string),
+            seq("\"", alias(token_of(_char, _file_token), string), "\""),
+        )),
+    )
+}
+
+rule _match_localnetwork {
+    seq(
+        kw_criteria("localnetwork"),
+        _sep,
+        arg(choice(
+            list_of(",", alias(regexp(r"\S+"), string)),
+            seq("\"", list_of(",", alias(repeat1(_char), string)), "\""),
+        )),
+    )
+}
+
+rule _match_host { seq(kw_criteria("host"), _sep, arg(_match_value)) }
+rule _match_originalhost { seq(kw_criteria("originalhost"), _sep, arg(_match_value)) }
+rule _match_tagged { seq(kw_criteria("tagged"), _sep, arg(_match_value)) }
+rule _match_user { seq(kw_criteria("user"), _sep, arg(_match_value)) }
+rule _match_localuser { seq(kw_criteria("localuser"), _sep, arg(_match_value)) }
+
+rule _match_value {
+    choice(
+        list_of(",", alias(pattern_of(regexp(r"\S")), pattern)),
+        seq("\"", list_of(",", alias(pattern_of(_char), pattern)), "\""),
+    )
+}
+
+rule _declarations {
+    prec_right(0, repeat1(seq(
+        optional(_space),
+        choice(comment, parameter),
+        optional(_space),
+        _eol,
+    )))
+}
+
+rule parameter {
+    choice(
+        _add_keys_to_agent, _address_family, _batch_mode,
+        _bind_address, _bind_interface,
+        _canonical_domains, _canonicalize_fallback_local,
+        _canonicalize_hostname, _canonicalize_max_dots,
+        _canonicalize_permitted_cnames,
+        _ca_signature_algorithms, _certificate_file, _check_host_ip,
+        _ciphers, _clear_all_forwardings, _compression,
+        _connection_attempts, _connect_timeout,
+        _control_master, _control_path, _control_persist,
+        _dynamic_forward,
+        _enable_escape_command_line, _enable_ssh_keysign,
+        _escape_char, _exit_on_forward_failure,
+        _fingerprint_hash, _fork_after_authentication,
+        _forward_agent, _forward_x11, _forward_x11_timeout, _forward_x11_trusted,
+        _global_known_hosts_file,
+        _gssapi_authentication, _gssapi_delegate_credentials,
+        _hash_known_hosts,
+        _hostbased_accepted_algorithms, _hostbased_authentication,
+        _host_key_algorithms, _host_key_alias,
+        _hostname,
+        _identities_only, _identity_agent, _identity_file,
+        _ignore_unknown, _include,
+        _ipqos,
+        _kbd_interactive_authentication, _kex_algorithms,
+        _known_hosts_command,
+        _local_command, _local_forward,
+        _log_level, _log_verbose,
+        _macs,
+        _no_host_authentication_for_localhost,
+        _number_of_password_prompts, _password_authentication,
+        _permit_local_command, _permit_remote_open,
+        _pkcs11_provider, _port,
+        _preferred_authentications, _proxy_command, _proxy_jump, _proxy_use_fdpass,
+        _pubkey_accepted_algorithms, _pubkey_authentication,
+        _rekey_limit, _remote_command, _remote_forward,
+        _request_tty, _required_rsa_size, _revoked_host_keys,
+        _security_key_provider, _send_env,
+        _server_alive_count_max, _server_alive_interval,
+        _session_type, _set_env, _stdin_null,
+        _stream_local_bind_mask, _stream_local_bind_unlink,
+        _strict_host_key_checking, _syslog_facility,
+        _tcp_keep_alive, _tag,
+        _tunnel, _tunnel_device,
+        _update_host_keys, _use_keychain,
+        _user, _user_known_hosts_file,
+        _verify_host_key_dns, _visual_host_key,
+        _xauth_location,
+    )
+}
+
+rule _add_keys_to_agent {
+    seq(kw("AddKeysToAgent"), _sep, arg(_add_keys_to_agent_arg))
+}
+
+rule _add_keys_to_agent_arg {
+    choice(
+        _boolean,
+        "ask",
+        prec_right(0, seq("confirm", optional(seq(_space, time)))),
+        time,
+    )
+}
+
+rule _address_family {
+    seq(kw("AddressFamily"), _sep, arg(choice("any", "inet", "inet6")))
+}
+
+rule _batch_mode { kw_bool("BatchMode") }
+rule _bind_address { kw_pat("BindAddress") }
+rule _bind_interface { kw_pat("BindInterface") }
+
+rule _canonical_domains {
+    seq(kw("CanonicalDomains"), _sep, list_of(_space, arg(_pattern)))
+}
+
+rule _canonicalize_fallback_local { kw_bool("CanonicalizeFallbackLocal") }
+
+rule _canonicalize_hostname {
+    seq(kw("CanonicalizeHostname"), _sep, arg(choice("always", _boolean)))
+}
+
+rule _canonicalize_max_dots {
+    seq(kw("CanonicalizeMaxDots"), _sep, arg(number))
+}
+
+rule _canonicalize_permitted_cnames {
+    seq(
+        kw("CanonicalizePermittedCNAMEs"),
+        _sep,
+        choice("none", list_of(_space, arg(_cnames_map))),
+    )
+}
+
+rule _cnames_map {
+    seq(
+        field(source_domain_list, list_of(",", _pattern)),
+        ":",
+        field(target_domain_list, list_of(",", _pattern)),
+    )
+}
+
+rule _ca_signature_algorithms {
+    seq(kw("CASignatureAlgorithms"), _sep, algorithms_pm(sig))
+}
+
+rule _certificate_file {
+    seq(kw("CertificateFile"), _sep, arg(_file_pattern_vars))
+}
+
+rule _check_host_ip { kw_bool("CheckHostIP") }
+
+rule _ciphers {
+    seq(kw("Ciphers"), _sep, algorithms_pmc(cipher))
+}
+
+rule _clear_all_forwardings { kw_bool("ClearAllForwardings") }
+rule _compression { kw_bool("Compression") }
+rule _connection_attempts { kw_num("ConnectionAttempts") }
+rule _connect_timeout { kw_num("ConnectTimeout") }
+
+rule _control_master {
+    seq(kw("ControlMaster"), _sep, arg(_control_master_arg))
+}
+
+rule _control_master_arg { choice(_boolean, "ask", "auto", "autoask") }
+
+rule _control_persist {
+    seq(kw("ControlPersist"), _sep, arg(_control_persist_arg))
+}
+
+rule _control_persist_arg { choice(_boolean, time) }
+
+rule _control_path {
+    seq(kw("ControlPath"), _sep, arg(_file_pattern_vars))
+}
+
+rule _dynamic_forward {
+    seq(kw("DynamicForward"), _sep, list_of(_space, arg(_dynamic_forward_value)))
+}
+
+rule _forward_value_inner {
+    seq(
+        field(bind_address, choice("*", _string)),
+        ":",
+        field(port, number),
+    )
+}
+
+rule _dynamic_forward_value {
+    choice(
+        field(port, number),
+        _forward_value_inner,
+        seq("\"", _forward_value_inner, "\""),
+    )
+}
+
+rule _enable_escape_command_line { kw_bool("EnableEscapeCommandline") }
+rule _enable_ssh_keysign { kw_bool("EnableSSHKeysign") }
+
+rule _escape_char {
+    seq(kw("EscapeChar"), _sep, arg(choice(regexp(r"\S|\^[A-Za-z]"), "none")))
+}
+
+rule _exit_on_forward_failure { kw_bool("ExitOnForwardFailure") }
+
+rule _fingerprint_hash {
+    seq(kw("FingerprintHash"), _sep, arg(choice("md5", "sha256")))
+}
+
+rule _fork_after_authentication { kw_bool("ForkAfterAuthentication") }
+
+rule _forward_agent {
+    seq(kw("ForwardAgent"), _sep, arg(_forward_agent_arg))
+}
+
+rule _forward_agent_arg { choice(_boolean, _string, _var_value) }
+
+rule _forward_x11 { kw_bool("ForwardX11") }
+rule _forward_x11_timeout { seq(kw("ForwardX11Timeout"), _sep, arg(time)) }
+rule _forward_x11_trusted { kw_bool("ForwardX11Trusted") }
+
+rule _global_known_hosts_file { kw_list_str("GlobalKnownHostsFile") }
+
+rule _gssapi_authentication { kw_bool("GSSAPIAuthentication") }
+rule _gssapi_delegate_credentials { kw_bool("GSSAPIDelegateCredentials") }
+rule _hash_known_hosts { kw_bool("HashKnownHosts") }
+
+rule _hostbased_accepted_algorithms {
+    seq(
+        choice(kw("HostbasedAcceptedAlgorithms"), kw("HostbasedKeyTypes")),
+        _sep,
+        algorithms_pmc(key_sig),
+    )
+}
+
+rule _hostbased_authentication { kw_bool("HostbasedAuthentication") }
+
+rule _host_key_algorithms {
+    seq(kw("HostKeyAlgorithms"), _sep, algorithms_pmc(key_sig))
+}
+
+rule _host_key_alias { kw_str("HostKeyAlias") }
+
+rule _hostname {
+    seq(kw("Hostname"), _sep, arg(_hostname_string))
+}
+
+rule _identities_only { kw_bool("IdentitiesOnly") }
+
+rule _identity_agent {
+    seq(kw("IdentityAgent"), _sep, arg(_identity_agent_arg))
+}
+
+rule _identity_agent_arg {
+    choice("none", "SSH_AUTH_SOCK", _file_string, _var_value)
+}
+
+rule _identity_file {
+    seq(kw("IdentityFile"), _sep, arg(_file_string))
+}
+
+rule _ignore_unknown {
+    seq(kw("IgnoreUnknown"), _sep, arg(list_of(_space, _pattern)))
+}
+
+rule _include { kw_pat("Include") }
+
+rule _ipqos {
+    prec_right(0, seq(
+        kw("IPQoS"),
+        _sep,
+        arg(_ipqos_arg),
+        optional(seq(_space, arg(_ipqos_arg))),
+    ))
+}
+
+rule _ipqos_arg { choice(ipqos, number, "none") }
+
+rule _kbd_interactive_authentication {
+    seq(
+        choice(kw("KbdInteractiveAuthentication"), kw("ChallengeResponseAuthentication")),
+        _sep,
+        arg(_boolean),
+    )
+}
+
+rule _kex_algorithms {
+    seq(kw("KexAlgorithms"), _sep, algorithms_pmc(kex))
+}
+
+rule _known_hosts_command {
+    seq(kw("KnownHostsCommand"), _sep, arg(_hosts_string))
+}
+
+rule _local_command {
+    seq(kw("LocalCommand"), _sep, arg(_token_string))
+}
+
+rule _local_forward {
+    seq(
+        kw("LocalForward"),
+        _sep,
+        arg(_forward_value1),
+        _space,
+        arg(_forward_value2),
+    )
+}
+
+rule _forward_value1 {
+    choice(
+        field(socket, _file_string),
+        field(port, number),
+        _forward_value_inner,
+        seq("\"", _forward_value_inner, "\""),
+    )
+}
+
+rule _forward_value2 {
+    choice(
+        field(socket, _file_string),
+        _forward_value_inner,
+        seq("\"", _forward_value_inner, "\""),
+    )
+}
+
+rule _log_level { seq(kw("LogLevel"), _sep, arg(verbosity)) }
+
+rule _log_verbose {
+    seq(
+        kw("LogVerbose"),
+        _sep,
+        arg(choice(
+            list_of(",", _log_verbose_value),
+            seq("\"", list_of(",", _log_verbose_quoted), "\""),
+        )),
+    )
+}
+
+rule _log_verbose_value { override_pattern(regexp(r"S"), number) }
+rule _log_verbose_quoted { override_pattern(_char, number) }
+
+rule _macs {
+    seq(kw("MACs"), _sep, algorithms_pmc(mac))
+}
+
+rule _no_host_authentication_for_localhost { kw_bool("NoHostAuthenticationForLocalhost") }
+rule _number_of_password_prompts { kw_num("NumberOfPasswordPrompts") }
+rule _password_authentication { kw_bool("PasswordAuthentication") }
+rule _permit_local_command { kw_bool("PermitLocalCommand") }
+
+rule _permit_remote_open {
+    seq(
+        kw("PermitRemoteOpen"),
+        _sep,
+        arg(list_of(_space, _permit_remote_open_value)),
+    )
+}
+
+rule _permit_remote_open_value {
+    choice(
+        "any",
+        "none",
+        seq(
+            field(host, choice("*", alias(regexp(r"\S+"), string))),
+            ":",
+            field(port, choice("*", number)),
+        ),
+        seq(
+            "\"",
+            field(host, choice("*", alias(repeat1(_char), string))),
+            ":",
+            field(port, choice("*", number)),
+            "\"",
+        ),
+    )
+}
+
+rule _pkcs11_provider { kw_str("PKCS11Provider") }
+rule _port { kw_num("Port") }
+
+rule _preferred_authentications {
+    seq(kw("PreferredAuthentications"), _sep, arg(list_of(",", authentication)))
+}
+
+rule _proxy_command {
+    seq(kw("ProxyCommand"), _sep, arg(_proxy_command_arg))
+}
+
+rule _proxy_command_arg { choice("none", _proxy_string) }
+
+rule _proxy_jump {
+    seq(kw("ProxyJump"), _sep, list_of(",", _proxy_jump_value))
+}
+
+rule _proxy_jump_value {
+    choice(
+        arg("none"),
+        seq(
+            optional(seq(field(user, _plain_string), "@")),
+            field(host, _plain_string),
+            optional(seq(":", field(port, number))),
+        ),
+        field(uri, alias(regexp(r"ssh:\/\/\S+"), uri)),
+    )
+}
+
+rule _proxy_use_fdpass { kw_bool("ProxyUseFdpass") }
+
+rule _pubkey_accepted_algorithms {
+    seq(
+        choice(kw("PubkeyAcceptedAlgorithms"), kw("PubkeyAcceptedKeyTypes")),
+        _sep,
+        algorithms_pmc(key_sig),
+    )
+}
+
+rule _pubkey_authentication {
+    seq(kw("PubkeyAuthentication"), _sep, arg(_pubkey_authentication_arg))
+}
+
+rule _pubkey_authentication_arg {
+    choice(_boolean, "unbound", "host-bound")
+}
+
+rule _rekey_limit {
+    prec_right(0, seq(
+        kw("RekeyLimit"),
+        _sep,
+        choice(
+            arg("none"),
+            arg(bytes),
+            seq(arg(bytes), _space, arg(time)),
+        ),
+    ))
+}
+
+rule _remote_command {
+    seq(
+        kw("RemoteCommand"),
+        _sep,
+        arg(alias(token_of3(regexp(r"[^\r\n]"), _file_token, variable), string)),
+    )
+}
+
+rule _remote_forward {
+    prec_right(0, seq(
+        kw("RemoteForward"),
+        _sep,
+        arg(_forward_value1),
+        optional(seq(_space, arg(_forward_value2))),
+    ))
+}
+
+rule _request_tty {
+    seq(kw("RequestTTY"), _sep, arg(_request_tty_arg))
+}
+
+rule _request_tty_arg { choice(_boolean, "force", "auto") }
+
+rule _required_rsa_size { kw_num("RequiredRSASize") }
+
+rule _revoked_host_keys {
+    seq(kw("RevokedHostKeys"), _sep, arg(_file_string))
+}
+
+rule _security_key_provider {
+    seq(kw("SecurityKeyProvider"), _sep, arg(_security_key_provider_arg))
+}
+
+rule _security_key_provider_arg { choice(_string, _var_value) }
+
+rule _send_env {
+    seq(kw("SendEnv"), _sep, list_of(_space, arg(_send_env_value)))
+}
+
+rule _send_env_value {
+    seq(optional("-"), alias(pattern_of(regexp(r"[a-zA-Z0-9_]")), variable))
+}
+
+rule _server_alive_count_max { kw_num("ServerAliveCountMax") }
+rule _server_alive_interval { kw_num("ServerAliveInterval") }
+
+rule _session_type {
+    seq(kw("SessionType"), _sep, arg(choice("none", "subsystem", "default")))
+}
+
+rule _set_env {
+    seq(kw("SetEnv"), _sep, list_of(_space, arg(_set_env_value)))
+}
+
+rule _set_env_value {
+    seq(alias(_var_name, variable), "=", _string)
+}
+
+rule _stdin_null { kw_bool("StdinNull") }
+
+rule _stream_local_bind_mask {
+    seq(kw("StreamLocalBindMask"), _sep, arg(alias(regexp(r"0?[0-7]{3}"), number)))
+}
+
+rule _stream_local_bind_unlink { kw_bool("StreamLocalBindUnlink") }
+
+rule _strict_host_key_checking {
+    seq(kw("StrictHostKeyChecking"), _sep, arg(_strict_host_key_checking_arg))
+}
+
+rule _strict_host_key_checking_arg {
+    choice(_boolean, "accept-new", "off", "ask")
+}
+
+rule _syslog_facility {
+    seq(kw("SyslogFacility"), _sep, arg(facility))
+}
+
+rule _tcp_keep_alive { kw_bool("TCPKeepAlive") }
+rule _tag { kw_str("Tag") }
+
+rule _tunnel {
+    seq(kw("Tunnel"), _sep, arg(_tunnel_arg))
+}
+
+rule _tunnel_arg { choice(_boolean, "point-to-point", "ethernet") }
+
+rule _tunnel_device {
+    seq(kw("TunnelDevice"), _sep, arg(_tunnel_device_arg))
+}
+
+rule _tunnel_device_arg {
+    seq(
+        field(local_tun, choice("any", number)),
+        optional(seq(":", field(remote_tun, choice("any", number)))),
+    )
+}
+
+rule _update_host_keys {
+    seq(kw("UpdateHostKeys"), _sep, arg(choice(_boolean, "ask")))
+}
+
+rule _use_keychain {
+    seq(kw("UseKeychain"), _sep, _boolean)
+}
+
+rule _user { kw_str("User") }
+
+rule _user_known_hosts_file {
+    seq(kw("UserKnownHostsFile"), _sep, list_of(_space, arg(choice("none", _file_string))))
+}
+
+rule _verify_host_key_dns {
+    seq(kw("VerifyHostKeyDNS"), _sep, arg(choice(_boolean, "ask")))
+}
+
+rule _visual_host_key { kw_bool("VisualHostKey") }
+rule _xauth_location { kw_str("XAuthLocation") }
+
+rule ipqos {
+    token(choice(
+        "af11", "af12", "af13",
+        "af21", "af22", "af23",
+        "af31", "af32", "af33",
+        "af41", "af42", "af43",
+        "cs0", "cs1", "cs2", "cs3", "cs4", "cs5", "cs6", "cs7",
+        "ef", "le", "lowdelay", "throughput", "reliability",
+    ))
+}
+
+rule verbosity {
+    token(choice(
+        "QUIET", "FATAL", "ERROR", "INFO", "VERBOSE",
+        "DEBUG", "DEBUG1", "DEBUG2", "DEBUG3",
+    ))
+}
+
+rule facility {
+    token(choice(
+        "DAEMON", "USER", "AUTH",
+        "LOCAL0", "LOCAL1", "LOCAL2", "LOCAL3",
+        "LOCAL4", "LOCAL5", "LOCAL6", "LOCAL7",
+    ))
+}
+
+rule authentication {
+    token(choice(
+        "gssapi-with-mic", "hostbased", "publickey",
+        "keyboard-interactive", "password",
+    ))
+}
+
+rule cipher {
+    token(choice(
+        "3des-cbc",
+        "aes128-cbc", "aes192-cbc", "aes256-cbc",
+        "aes128-ctr", "aes192-ctr", "aes256-ctr",
+        "aes128-gcm@openssh.com", "aes256-gcm@openssh.com",
+        "chacha20-poly1305@openssh.com",
+    ))
+}
+
+rule kex {
+    token(choice(
+        "diffie-hellman-group1-sha1",
+        "diffie-hellman-group14-sha1",
+        "diffie-hellman-group14-sha256",
+        "diffie-hellman-group16-sha512",
+        "diffie-hellman-group18-sha512",
+        "diffie-hellman-group-exchange-sha1",
+        "diffie-hellman-group-exchange-sha256",
+        "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521",
+        "curve25519-sha256", "curve25519-sha256@libssh.org",
+        "sntrup761x25519-sha512@openssh.com",
+    ))
+}
+
+rule key_sig {
+    token(choice(
+        "ssh-ed25519",
+        "ssh-ed25519-cert-v01@openssh.com",
+        "sk-ssh-ed25519@openssh.com",
+        "sk-ssh-ed25519-cert-v01@openssh.com",
+        "ecdsa-sha2-nistp256",
+        "ecdsa-sha2-nistp256-cert-v01@openssh.com",
+        "ecdsa-sha2-nistp384",
+        "ecdsa-sha2-nistp384-cert-v01@openssh.com",
+        "ecdsa-sha2-nistp521",
+        "ecdsa-sha2-nistp521-cert-v01@openssh.com",
+        "sk-ecdsa-sha2-nistp256@openssh.com",
+        "sk-ecdsa-sha2-nistp256-cert-v01@openssh.com",
+        "webauthn-sk-ecdsa-sha2-nistp256@openssh.com",
+        "ssh-dss",
+        "ssh-dss-cert-v01@openssh.com",
+        "ssh-rsa",
+        "ssh-rsa-cert-v01@openssh.com",
+        "rsa-sha2-256",
+        "rsa-sha2-256-cert-v01@openssh.com",
+        "rsa-sha2-512",
+        "rsa-sha2-512-cert-v01@openssh.com",
+    ))
+}
+
+rule mac {
+    token(choice(
+        "hmac-sha1", "hmac-sha1-96",
+        "hmac-sha2-256", "hmac-sha2-512",
+        "hmac-md5", "hmac-md5-96",
+        "umac-64@openssh.com", "umac-128@openssh.com",
+        "hmac-sha1-etm@openssh.com",
+        "hmac-sha1-96-etm@openssh.com",
+        "hmac-sha2-256-etm@openssh.com",
+        "hmac-sha2-512-etm@openssh.com",
+        "hmac-md5-etm@openssh.com",
+        "hmac-md5-96-etm@openssh.com",
+        "umac-64-etm@openssh.com",
+        "umac-128-etm@openssh.com",
+    ))
+}
+
+rule sig {
+    token(choice(
+        "ssh-ed25519",
+        "sk-ssh-ed25519@openssh.com",
+        "ecdsa-sha2-nistp256",
+        "ecdsa-sha2-nistp384",
+        "ecdsa-sha2-nistp521",
+        "sk-ecdsa-sha2-nistp256@openssh.com",
+        "webauthn-sk-ecdsa-sha2-nistp256@openssh.com",
+        "ssh-dss",
+        "ssh-rsa",
+        "rsa-sha2-256",
+        "rsa-sha2-512",
+    ))
+}
+
+rule _file_token { alias(regexp(r"%[%CdhikLlnpru]"), token) }
+rule _hosts_token { alias(regexp(r"%[%CdhikLlnprufHIKt]"), token) }
+rule _hostname_token { alias(regexp(r"%[%h]"), token) }
+rule _proxy_token { alias(regexp(r"%[%hnpr]"), token) }
+
+rule token { regexp(r"%[%CdfHhIiKkLlnprTtu]") }
+
+rule _var_value { alias(seq("$", field(name, _var_name)), variable) }
+rule _var_name { regexp(r"[a-zA-Z_][a-zA-Z0-9_]*") }
+rule variable { seq("${", field(name, _var_name), "}") }
+
+rule _file_string {
+    choice(
+        alias(token_of3(regexp(r"\S"), _file_token, variable), string),
+        seq("\"", alias(token_of3(_char, _file_token, variable), string), "\""),
+    )
+}
+
+rule _hosts_string {
+    alias(token_of3(regexp(r"[^\r\n]"), _hosts_token, variable), string)
+}
+
+rule _hostname_string {
+    choice(
+        alias(token_of(regexp(r"\S"), _hostname_token), string),
+        seq("\"", alias(token_of(_char, _hostname_token), string), "\""),
+    )
+}
+
+rule _proxy_string {
+    alias(token_of(regexp(r"[^\r\n]"), _proxy_token), string)
+}
+
+rule _token_string {
+    alias(token_of(regexp(r"[^\r\n]"), token), string)
+}
+
+rule _string {
+    choice(_plain_string, seq("\"", alias(repeat1(_char), string), "\""))
+}
+
+rule _plain_string { alias(repeat1(regexp(r"\S")), string) }
+
+rule _file_pattern {
+    choice(
+        alias(pattern_of2(regexp(r"\S"), _file_token), pattern),
+        seq("\"", alias(pattern_of2(_char, _file_token), pattern), "\""),
+    )
+}
+
+rule _file_pattern_vars {
+    choice(
+        alias(pattern_of3(regexp(r"\S"), variable, _file_token), pattern),
+        seq("\"", alias(pattern_of3(_char, variable, _file_token), pattern), "\""),
+    )
+}
+
+rule _pattern {
+    choice(
+        alias(pattern_of(regexp(r"\S")), pattern),
+        seq("\"", alias(pattern_of(_char), pattern), "\""),
+    )
+}
+
+rule _boolean { choice("yes", "no") }
+
+rule _number { regexp(r"[1-9][0-9]*|0") }
+
+rule number { prec(1, _number) }
+
+rule bytes { seq(_number, optional(regexp(r"[kmgKMG]"))) }
+
+rule time {
+    choice(
+        _number,
+        seq(_number, regexp(r"[wW]")),
+        seq(
+            optional(seq(_number, regexp(r"[wW]"))),
+            _number, regexp(r"[dD]"),
+        ),
+        seq(
+            optional(seq(_number, regexp(r"[wW]"))),
+            optional(seq(_number, regexp(r"[dD]"))),
+            _number, regexp(r"[hH]"),
+        ),
+        seq(
+            optional(seq(_number, regexp(r"[wW]"))),
+            optional(seq(_number, regexp(r"[dD]"))),
+            optional(seq(_number, regexp(r"[hH]"))),
+            _number, regexp(r"[mM]"),
+        ),
+        seq(
+            optional(seq(_number, regexp(r"[wW]"))),
+            optional(seq(_number, regexp(r"[dD]"))),
+            optional(seq(_number, regexp(r"[hH]"))),
+            optional(seq(_number, regexp(r"[mM]"))),
+            _number, regexp(r"[sS]"),
+        ),
+    )
+}
+
+rule comment { regexp(r"#.*") }
+
+rule _sep {
+    choice(_space, alias(regexp(r"[ \t]*=[ \t]*"), "="))
+}
+
+rule _char { regexp(r#"[^"]|\\""#) }
+rule _space { regexp(r"[ \t]+") }
+rule _eol { regexp(r"\r?\n") }
