@@ -80,6 +80,7 @@ grammar {
         _forward_agent_arg,
         _identity_agent_arg,
         _ipqos_arg,
+        _obscure_keystroke_timing_arg,
         _proxy_command_arg,
         _request_tty_arg,
         _security_key_provider_arg,
@@ -94,7 +95,7 @@ rule config {
         seq(optional(_space), optional(comment), _eol),
         seq(optional(_space), host_declaration),
         seq(optional(_space), match_declaration),
-        seq(optional(_space), parameter, optional(_space), _eol),
+        seq(optional(_space), parameter, optional(_space), optional(comment), _eol),
     ))
 }
 
@@ -104,6 +105,7 @@ rule host_declaration {
         _sep,
         list_of(_space, arg(seq(optional("!"), _pattern))),
         optional(_space),
+        optional(comment),
         _eol,
         _declarations,
     ))
@@ -115,6 +117,7 @@ rule match_declaration {
         _sep,
         choice(_all, list_of(_space, condition)),
         optional(_space),
+        optional(comment),
         _eol,
         optional(_declarations),
     ))
@@ -192,7 +195,7 @@ rule parameter {
         _canonical_domains, _canonicalize_fallback_local,
         _canonicalize_hostname, _canonicalize_max_dots,
         _canonicalize_permitted_cnames,
-        _ca_signature_algorithms, _certificate_file, _check_host_ip,
+        _ca_signature_algorithms, _certificate_file, _channel_timeout, _check_host_ip,
         _ciphers, _clear_all_forwardings, _compression,
         _connection_attempts, _connect_timeout,
         _control_master, _control_path, _control_persist,
@@ -201,6 +204,7 @@ rule parameter {
         _escape_char, _exit_on_forward_failure,
         _fingerprint_hash, _fork_after_authentication,
         _forward_agent, _forward_x11, _forward_x11_timeout, _forward_x11_trusted,
+        _gateway_ports,
         _global_known_hosts_file,
         _gssapi_authentication, _gssapi_delegate_credentials,
         _hash_known_hosts,
@@ -210,18 +214,19 @@ rule parameter {
         _identities_only, _identity_agent, _identity_file,
         _ignore_unknown, _include,
         _ipqos,
-        _kbd_interactive_authentication, _kex_algorithms,
+        _kbd_interactive_authentication, _kbd_interactive_devices, _kex_algorithms,
         _known_hosts_command,
         _local_command, _local_forward,
         _log_level, _log_verbose,
         _macs,
         _no_host_authentication_for_localhost,
-        _number_of_password_prompts, _password_authentication,
+        _number_of_password_prompts, _obscure_keystroke_timing,
+        _password_authentication,
         _permit_local_command, _permit_remote_open,
         _pkcs11_provider, _port,
         _preferred_authentications, _proxy_command, _proxy_jump, _proxy_use_fdpass,
         _pubkey_accepted_algorithms, _pubkey_authentication,
-        _rekey_limit, _remote_command, _remote_forward,
+        _rekey_limit, _refuse_connection, _remote_command, _remote_forward,
         _request_tty, _required_rsa_size, _revoked_host_keys,
         _security_key_provider, _send_env,
         _server_alive_count_max, _server_alive_interval,
@@ -232,7 +237,7 @@ rule parameter {
         _tunnel, _tunnel_device,
         _update_host_keys, _use_keychain,
         _user, _user_known_hosts_file,
-        _verify_host_key_dns, _visual_host_key,
+        _verify_host_key_dns, _version_addendum, _visual_host_key, _warn_weak_crypto,
         _xauth_location,
     )
 }
@@ -294,6 +299,33 @@ rule _ca_signature_algorithms {
 
 rule _certificate_file {
     seq(kw("CertificateFile"), _sep, arg(_file_pattern_vars))
+}
+
+rule _channel_timeout {
+    seq(
+        kw("ChannelTimeout"),
+        _sep,
+        list_of(_space, arg(_channel_timeout_value)),
+    )
+}
+
+rule _channel_timeout_value {
+    seq(
+        choice(
+            "global",
+            "agent-connection",
+            "direct-tcpip",
+            "direct-streamlocal@openssh.com",
+            "forwarded-tcpip",
+            "forwarded-streamlocal@openssh.com",
+            "session",
+            "tun-connection",
+            "x11-connection",
+            "*",
+        ),
+        "=",
+        time,
+    )
 }
 
 rule _check_host_ip { kw_bool("CheckHostIP") }
@@ -367,6 +399,7 @@ rule _forward_agent_arg { choice(_boolean, _string, _var_value) }
 rule _forward_x11 { kw_bool("ForwardX11") }
 rule _forward_x11_timeout { seq(kw("ForwardX11Timeout"), _sep, arg(time)) }
 rule _forward_x11_trusted { kw_bool("ForwardX11Trusted") }
+rule _gateway_ports { kw_bool("GatewayPorts") }
 
 rule _global_known_hosts_file { kw_list_str("GlobalKnownHostsFile") }
 
@@ -433,6 +466,14 @@ rule _kbd_interactive_authentication {
     )
 }
 
+rule _kbd_interactive_devices {
+    seq(
+        kw("KbdInteractiveDevices"),
+        _sep,
+        arg(list_of(",", _plain_string)),
+    )
+}
+
 rule _kex_algorithms {
     seq(kw("KexAlgorithms"), _sep, algorithms_pmc(kex))
 }
@@ -494,6 +535,19 @@ rule _macs {
 
 rule _no_host_authentication_for_localhost { kw_bool("NoHostAuthenticationForLocalhost") }
 rule _number_of_password_prompts { kw_num("NumberOfPasswordPrompts") }
+
+rule _obscure_keystroke_timing {
+    seq(
+        kw("ObscureKeystrokeTiming"),
+        _sep,
+        arg(_obscure_keystroke_timing_arg),
+    )
+}
+
+rule _obscure_keystroke_timing_arg {
+    choice(_boolean, seq("interval", ":", number))
+}
+
 rule _password_authentication { kw_bool("PasswordAuthentication") }
 rule _permit_local_command { kw_bool("PermitLocalCommand") }
 
@@ -581,6 +635,14 @@ rule _rekey_limit {
             seq(arg(bytes), _space, arg(time)),
         ),
     ))
+}
+
+rule _refuse_connection {
+    seq(
+        kw("RefuseConnection"),
+        _sep,
+        arg(alias(repeat1(regexp(r"[^\r\n]")), string)),
+    )
 }
 
 rule _remote_command {
@@ -699,7 +761,14 @@ rule _verify_host_key_dns {
     seq(kw("VerifyHostKeyDNS"), _sep, arg(choice(_boolean, "ask")))
 }
 
+rule _version_addendum {
+    seq(kw("VersionAddendum"), _sep, arg(choice("none", _string)))
+}
+
 rule _visual_host_key { kw_bool("VisualHostKey") }
+rule _warn_weak_crypto {
+    seq(kw("WarnWeakCrypto"), _sep, arg(choice(_boolean, "no-pq-kex")))
+}
 rule _xauth_location { kw_str("XAuthLocation") }
 
 rule ipqos {
@@ -756,7 +825,9 @@ rule kex {
         "diffie-hellman-group-exchange-sha256",
         "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521",
         "curve25519-sha256", "curve25519-sha256@libssh.org",
+        "sntrup761x25519-sha512",
         "sntrup761x25519-sha512@openssh.com",
+        "mlkem768x25519-sha256",
     ))
 }
 
@@ -775,6 +846,7 @@ rule key_sig {
         "sk-ecdsa-sha2-nistp256@openssh.com",
         "sk-ecdsa-sha2-nistp256-cert-v01@openssh.com",
         "webauthn-sk-ecdsa-sha2-nistp256@openssh.com",
+        "webauthn-sk-ecdsa-sha2-nistp256-cert-v01@openssh.com",
         "ssh-dss",
         "ssh-dss-cert-v01@openssh.com",
         "ssh-rsa",
@@ -920,7 +992,7 @@ rule time {
     )
 }
 
-rule comment { regexp(r"#.*") }
+rule comment { regexp(r"#[^\r\n]*") }
 
 rule _sep {
     choice(_space, alias(regexp(r"[ \t]*=[ \t]*"), "="))
