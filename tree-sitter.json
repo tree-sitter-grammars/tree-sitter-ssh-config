@@ -4,21 +4,21 @@
     {
       "name": "ssh_config",
       "camelcase": "SSHConfig",
-      "scope": "text.ssh_config",
       "title": "OpenSSH config",
-      "class-name": "TreeSitterSSHConfig",
+      "scope": "text.ssh_config",
+      "file-types": [
+        "ssh_config"
+      ],
       "highlights": "queries/highlights.scm",
       "injections": "queries/injections.scm",
       "content-regex": "^\\s*IdentityFile",
-      "file-types": [
-        "ssh_config"
-      ]
+      "class-name": "TreeSitterSSHConfig"
     }
   ],
   "metadata": {
-    "description": "OpenSSH config grammar for tree-sitter",
     "version": "0.5.0",
     "license": "MIT",
+    "description": "OpenSSH config grammar for tree-sitter",
     "authors": [
       {
         "name": "ObserverOfTime",
@@ -29,5 +29,15 @@
     "links": {
       "repository": "https://github.com/tree-sitter-grammars/tree-sitter-ssh-config"
     }
+  },
+  "bindings": {
+    "c": true,
+    "go": true,
+    "java": false,
+    "node": true,
+    "python": true,
+    "rust": true,
+    "swift": true,
+    "zig": false
   }
 }
